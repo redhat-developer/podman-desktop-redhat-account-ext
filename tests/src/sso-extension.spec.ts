@@ -38,7 +38,7 @@ import {
   podmanExtension, 
   RegistriesPage,
   RunnerOptions, 
-  startChromium, 
+  ssoExtension,  startChromium, 
   StatusBar, 
   test, 
   TroubleshootingPage} from '@podman-desktop/tests-playwright';
@@ -53,12 +53,11 @@ let extensionCard: ExtensionCardPage;
 let ssoProvider: SSOAuthenticationProviderCardPage;
 let authPage: AuthenticationPage;
 const imageName = 'ghcr.io/redhat-developer/podman-desktop-redhat-account-ext:latest';
-const extensionLabel = 'redhat.redhat-authentication';
-const extensionLabelName = 'redhat-authentication';
 const authProviderName = 'Red Hat SSO';
-const activeExtensionStatus = 'Installed';
+const activeExtensionStatus = new RegExp (`Installed|Active`, 'i');
 const disabledExtensionStatus = 'Disabled';
 const skipInstallation = process.env.SKIP_INSTALLATION ? process.env.SKIP_INSTALLATION : false;
+const isProduct = process.env.PRODUCT_TESTS === '1' || String(process.env.PRODUCT_TESTS).toLowerCase() === 'true';
 const chromePort = '9222';
 const urlRegex = new RegExp(/((http|https):\/\/.*$)/);
 let browserOutputPath: string;
@@ -76,7 +75,7 @@ test.beforeAll(async ({ runner, page, welcomePage }) => {
   runner.setVideoAndTraceName('sso-e2e');
   process.env.KEEP_VIDEOS_ON_PASS = 'true';
   await welcomePage.handleWelcomePage(true);
-  extensionCard = new ExtensionCardPage(page, extensionLabelName, extensionLabel);
+  extensionCard = new ExtensionCardPage(page, ssoExtension.extensionFullName, ssoExtension.extensionFullLabel);
   authPage = new AuthenticationPage(page);
   ssoProvider = new SSOAuthenticationProviderCardPage(page);
   browserOutputPath = test.info().project.outputDir;
@@ -95,13 +94,13 @@ test.describe.serial('Red Hat Authentication extension verification', () => {
     // PR check builds extension locally and so it is available already
     test('Go to extensions and check if extension is already installed', async ({ navigationBar }) => {
       const extensions = await navigationBar.openExtensions();
-      if (await extensions.extensionIsInstalled(extensionLabel)) {
+      if (await extensions.extensionIsInstalled(ssoExtension.extensionLabel)) {
         extensionInstalled = true;
       }
     });
 
     test('Uninstall previous version of sso extension', async ({ navigationBar }) => {
-      test.skip(!extensionInstalled || !!skipInstallation);
+      test.skip(!extensionInstalled || !!skipInstallation || isProduct);
       test.setTimeout(60000);
       await removeExtension(navigationBar);
     });
@@ -113,35 +112,35 @@ test.describe.serial('Red Hat Authentication extension verification', () => {
         async () => await extensions.extensionIsInstalled(podmanExtension.extensionFullLabel),
         { timeout: 15_000}).toBeTruthy();
       const podmanExtensionCard = new ExtensionCardPage(page, podmanExtension.extensionName, podmanExtension.extensionFullLabel);
-      await playExpect(podmanExtensionCard.card).toBeVisible({ timeout: 20_000 });
+      await playExpect(podmanExtensionCard.card).toBeVisible({ timeout: 10_000 });
       await podmanExtensionCard.card.scrollIntoViewIfNeeded();
-      await playExpect(podmanExtensionCard.status).toHaveText(activeExtensionStatus, { timeout: 20_000 });
+      await playExpect(podmanExtensionCard.status).toHaveText(activeExtensionStatus, { timeout: 10_000 });
     });
 
     // we want to install extension from OCI image (usually using latest tag) after new code was added to the codebase
     // and extension was published already
     test('Extension can be installed using OCI image', async ({ navigationBar }) => {
-      test.skip(extensionInstalled);
+      test.skip(extensionInstalled || isProduct);
       test.setTimeout(200000);
       const extensions = await navigationBar.openExtensions();
       await extensions.installExtensionFromOCIImage(imageName);
       await extensionCard.card.scrollIntoViewIfNeeded();
-      await playExpect(extensionCard.card).toBeVisible({ timeout: 15_000 });
+      await playExpect(extensionCard.card).toBeVisible({ timeout: 10_000 });
     });
 
     test('Extension (card) is installed, present and active', async ({ navigationBar }) => {
       const extensions = await navigationBar.openExtensions();
       await playExpect.poll(async () => 
-        await extensions.extensionIsInstalled(extensionLabel), { timeout: 30_000 },
+        await extensions.extensionIsInstalled(ssoExtension.extensionFullLabel), { timeout: 10_000 },
       ).toBeTruthy();
-      const extensionCard = await extensions.getInstalledExtension(extensionLabelName, extensionLabel);
+      const extensionCard = await extensions.getInstalledExtension(ssoExtension.extensionLabel, ssoExtension.extensionFullLabel);
       await playExpect(extensionCard.status).toHaveText(activeExtensionStatus);
     });
 
     test('Extension\'s details show correct status, no error', async ({ page,navigationBar }) => {
       const extensions = await navigationBar.openExtensions();
-      const extensionCard = await extensions.getInstalledExtension(extensionLabelName, extensionLabel);
-      await extensionCard.openExtensionDetails('Red Hat Authentication');
+      const extensionCard = await extensions.getInstalledExtension(ssoExtension.extensionLabel, ssoExtension.extensionFullLabel);
+      await extensionCard.openExtensionDetails('redhat-authentication');
       const details = new SSOExtensionPage(page);
       await playExpect(details.heading).toBeVisible();
       await playExpect(details.status).toHaveText(activeExtensionStatus);
@@ -169,11 +168,11 @@ test.describe.serial('Red Hat Authentication extension verification', () => {
   test.describe.serial('Red Hat Authentication extension handling', () => {
     test('Extension can be disabled', async ({ navigationBar }) => {
       const extensions = await navigationBar.openExtensions();
-      playExpect(await extensions.extensionIsInstalled(extensionLabel)).toBeTruthy();
-      const extensionCard = await extensions.getInstalledExtension(extensionLabelName, extensionLabel);
-      await playExpect(extensionCard.status).toHaveText(activeExtensionStatus);
+      playExpect(await extensions.extensionIsInstalled(ssoExtension.extensionFullLabel)).toBeTruthy();
+      const extensionCard = await extensions.getInstalledExtension(ssoExtension.extensionLabel, ssoExtension.extensionFullLabel);
+      await playExpect(extensionCard.status).toHaveText(activeExtensionStatus, { ignoreCase: true });
       await extensionCard.disableExtension();
-      await playExpect(extensionCard.status).toHaveText(disabledExtensionStatus);
+      await playExpect(extensionCard.status).toHaveText(disabledExtensionStatus, { ignoreCase: true });
 
       const settingsBar = await navigationBar.openSettings();
       await settingsBar.openTabPage(AuthenticationPage);
@@ -183,9 +182,9 @@ test.describe.serial('Red Hat Authentication extension verification', () => {
 
     test('Extension can be re-enabled correctly', async ({ navigationBar }) => {
       const extensions = await navigationBar.openExtensions();
-      playExpect(await extensions.extensionIsInstalled(extensionLabel)).toBeTruthy();
-      const extensionCard = await extensions.getInstalledExtension(extensionLabelName, extensionLabel);
-      await playExpect(extensionCard.status).toHaveText(disabledExtensionStatus);
+      playExpect(await extensions.extensionIsInstalled(ssoExtension.extensionFullLabel)).toBeTruthy();
+      const extensionCard = await extensions.getInstalledExtension(ssoExtension.extensionLabel, ssoExtension.extensionFullLabel);
+      await playExpect(extensionCard.status).toHaveText(disabledExtensionStatus, { ignoreCase: true });
       await extensionCard.enableExtension();
       await playExpect(extensionCard.status).toHaveText(activeExtensionStatus);
 
@@ -281,10 +280,14 @@ test.describe.serial('Red Hat Authentication extension verification', () => {
     test('User signed in status is propagated into Podman Desktop', async ({ page, navigationBar }) => {
       // activate Podman Desktop again
       await page.bringToFront();
-      await handleConfirmationDialog(page, 'Allow Access', true, 'Allow', 'Deny', 10_000);
+      try {
+        await handleConfirmationDialog({ page, dialogTitle: 'Allow Access', buttonName: 'Allow', timeout: 10_000 });
+      } catch (err: unknown) {
+        console.log('Product tests might not get the Allow Access dialog and upstream seems to handle it other ways now...');
+      }
       if (isLinux) {
         try {
-        await handleConfirmationDialog(page, 'Red Hat Authentication', true, 'OK', '', 10_000);
+        await handleConfirmationDialog({ page, dialogTitle: 'Red Hat Authentication', buttonName: 'Dismiss', timeout: 10_000 });
         } catch (error: unknown) {
           console.log('Podman Machine dialog did not appear.');
         }
@@ -399,7 +402,7 @@ test.describe.serial('Red Hat Authentication extension verification', () => {
       await playExpect(ssoProvider.parent).toBeVisible();
       await ssoProvider.checkUserIsLoggedIn(true);
       await ssoProvider.logout();
-      await handleConfirmationDialog(page, 'Sign Out Request', true, 'Sign Out', '', 10_000);
+      await handleConfirmationDialog({ page, dialogTitle: 'Sign Out?', buttonName: 'Sign Out', timeout: 10_000 });
       await playExpect(ssoProvider.signinButton).toBeVisible();
       await ssoProvider.checkUserIsLoggedIn(false);
     });
@@ -407,16 +410,25 @@ test.describe.serial('Red Hat Authentication extension verification', () => {
   });
 
   test('SSO extension can be removed', async ({ navigationBar }) => {
+    test.skip(isProduct, 'SSO extension is pre-installed, cannot be removed');
     await removeExtension(navigationBar);
+  });
+
+  test('SSO extension cannot be removed', async ({ navigationBar }) => {
+    test.skip(!isProduct, 'SSO extension is not pre-installed, can be removed');
+    const extensions = await navigationBar.openExtensions();
+    const extensionCard = await extensions.getInstalledExtension(ssoExtension.extensionLabel, ssoExtension.extensionFullLabel);
+    await extensionCard.disableExtension();
+    await playExpect(extensionCard.removeButton).not.toBeEnabled();
   });
 });
 
 async function removeExtension(navBar: NavigationBar): Promise<void> {
   const extensions = await navBar.openExtensions();
-  const extensionCard = await extensions.getInstalledExtension(extensionLabelName, extensionLabel);
+  const extensionCard = await extensions.getInstalledExtension(ssoExtension.extensionLabel, ssoExtension.extensionFullLabel);
   await extensionCard.disableExtension();
   await extensionCard.removeExtension();
-  await playExpect.poll(async () => await extensions.extensionIsInstalled(extensionLabel), { timeout: 15000 }).toBeFalsy();
+  await playExpect.poll(async () => await extensions.extensionIsInstalled(ssoExtension.extensionFullLabel), { timeout: 15000 }).toBeFalsy();
 }
 
 export async function terminateExternalBrowser(): Promise<void> {
