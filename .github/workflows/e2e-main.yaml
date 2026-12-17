@@ -39,82 +39,39 @@ on:
         description: 'Red Hat Account Extension repo branch'
         type: string
         required: true
-      mode:
-        description: 'Build mode for Podman Desktop'
-        type: choice
-        options:
-          - production
-          - development
 
 jobs:
   e2e-tests:
     name: Red Hat Account Extension E2E tests
     runs-on: ubuntu-24.04
     env: 
-      MODE: ${{ inputs.mode || 'production' }}
       REPO: ${{ inputs.repositoryName || 'podman-desktop-redhat-account-ext' }}
       ORGANIZATION: ${{ inputs.organization || 'redhat-developer' }}
       BRANCH: ${{ inputs.branch || 'main' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run'
         with:
           repository: ${{ env.ORGANIZATION }}/${{ env.REPO }}
           ref: ${{ env.BRANCH }}
           path: ${{ env.REPO }}
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'push'
-        with: 
-          path: podman-desktop-redhat-account-ext
-
-      - name: Setup default repository name
-        env: 
-          EVENT: ${{ github.event_name }}
-        run: |
-          repository=podman-desktop-redhat-account-ext
-          if [[ "$EVENT" == 'workflow_dispatch' || "$EVENT" == 'workflow_run' ]]; then
-            repository=${{ env.REPO }}
-          fi
-          echo "REPOSITORY=$repository" >> $GITHUB_ENV
-
-      # Checkout podman desktop
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: podman-desktop/podman-desktop
-          ref: main
-          path: podman-desktop
-
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         name: Install pnpm
         with:
           run_install: false
-          package_json_file: ./podman-desktop/package.json
+          package_json_file: ./${{ env.REPO }}/package.json
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version-file: 'podman-desktop-redhat-account-ext/.nvmrc'
+          node-version-file: ${{ env.REPO }}/.nvmrc
 
-      - name: Update podman v. 5.x
-        run: |
-          echo "ubuntu version from kubic repository to install podman we need (v5)"
-          ubuntu_version='23.10'
-          echo "Add unstable kubic repo into list of available sources and get the repo key"
-          sudo sh -c "echo 'deb https://download.opensuse.org/repositories/devel:/kubic:/libcontainers:/unstable/xUbuntu_${ubuntu_version}/ /' > /etc/apt/sources.list.d/devel:kubic:libcontainers:unstable.list"
-          curl -L "https://download.opensuse.org/repositories/devel:/kubic:/libcontainers:/unstable/xUbuntu_${ubuntu_version}/Release.key" | sudo apt-key add -
-          echo "Updating database of packages..."
-          sudo apt-get update -qq
-          echo "install necessary dependencies for criu package which is not part of ${ubuntu_version}"
-          sudo apt-get install -qq libprotobuf32t64 python3-protobuf libnet1
-          echo "install criu manually from static location"
-          curl -sLO http://archive.ubuntu.com/ubuntu/pool/universe/c/criu/criu_3.16.1-2_amd64.deb && sudo dpkg -i criu_3.16.1-2_amd64.deb
-          echo "installing/update podman package..."
-          sudo apt-get -qq -y install podman || { echo "Start fallback steps for podman nightly installation from a static mirror" && \
-            sudo sh -c "echo 'deb http://ftp.lysator.liu.se/pub/opensuse/repositories/devel:/kubic:/libcontainers:/unstable/xUbuntu_${ubuntu_version}/ /' > /etc/apt/sources.list.d/devel:kubic:libcontainers:unstable.list" && \
-            curl -L "http://ftp.lysator.liu.se/pub/opensuse/repositories/devel:/kubic:/libcontainers:/unstable/xUbuntu_${ubuntu_version}/Release.key" | sudo apt-key add - && \
-            sudo apt-get update && \
-            sudo apt-get -y install podman; }
-          podman version
+      - name: Install Podman
+        uses: redhat-actions/podman-install@9dae63d3196a33b7e35516387f5adb6a409bdff3
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare Linux E2E environment
+        uses: podman-desktop/e2e/.github/actions/pde2e-testenv-prepare@b88d2d400b93a6050b4bcd36426aa191168cc5aa
 
       - name: Set default browser desktop app and handlers
         run: |
@@ -126,12 +83,7 @@ jobs:
       # Install dbus-x11 package to allow dbus session for user for particular display (xvfb-maybe used in e2e test)
       # for reference, similar issue: https://github.com/actions/runner-images/issues/12127
       - name: Install dbus-x11 package
-        run: sudo apt-get install dbus-x11
-
-      - name: Revert unprivileged user namespace restrictions in Ubuntu 24.04
-        run: |
-          # allow unprivileged user namespace
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        run: sudo apt-get install -y dbus-x11
 
       - name: Set Chromium policy for Podman Desktop app redirection from browser
         run: |
@@ -139,27 +91,42 @@ jobs:
           sudo mkdir -p /etc/chromium/policies/managed
           sudo cp url_allow_list.json /etc/chromium/policies/managed/url_allow_list.json
 
-      - name: Build Podman Desktop for E2E tests Development Mode
-        working-directory: ./podman-desktop
-        if: ${{ env.MODE == 'development' }}
-        run: |
-          pnpm install
-          pnpm test:e2e:build
-
-      - name: Build Podman Desktop for E2E tests Production Mode
-        working-directory: ./podman-desktop
-        if: ${{ env.MODE == 'production' }} 
+      - name: Resolve Podman Desktop prerelease
+        id: podman-desktop-version
         env:
-          ELECTRON_ENABLE_INSPECT: true
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          pnpm install --frozen-lockfile
-          pnpm compile:current --linux dir
-          path=$(realpath ./dist/linux-unpacked/podman-desktop)
-          echo "Podman Desktop built binary: $path"
-          echo "PODMAN_DESKTOP_BINARY_PATH=$path" >> $GITHUB_ENV
+          tag=$(gh api repos/podman-desktop/prereleases/releases --jq '.[0].tag_name')
+          test -n "$tag" && test "$tag" != null
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Podman Desktop
+        id: podman-desktop-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: podman-desktop-dir
+          key: podman-desktop-${{ runner.os }}-${{ runner.arch }}-${{ steps.podman-desktop-version.outputs.tag }}
+
+      - name: Install Podman Desktop
+        if: steps.podman-desktop-cache.outputs.cache-hit != 'true'
+        id: podman-desktop-install
+        uses: podman-desktop/gh-extensions-actions/.github/actions/podman-desktop-install@e59cd52b942e8dfcc187293c5d8e9f3831c7ac0c # v0.11.0
+        with:
+          # Without a version, the action installs the latest prerelease bundle.
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check Podman Desktop binary
+        run: test -x "${{ github.workspace }}/podman-desktop-dir/podman-desktop"
+
+      - name: Save Podman Desktop
+        if: steps.podman-desktop-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: podman-desktop-dir
+          key: podman-desktop-${{ runner.os }}-${{ runner.arch }}-v${{ steps.podman-desktop-install.outputs.version }}
 
       - name: Execute pnpm in Red Hat Account Extension
-        working-directory: ${{ env.REPOSITORY }}
+        working-directory: ${{ env.REPO }}
         run: |
           # workaround for https://github.com/containers/podman-desktop-extension-bootc/issues/712
           version=$(npm view @podman-desktop/tests-playwright@next version)
@@ -167,23 +134,12 @@ jobs:
           jq --arg version "$version" '.devDependencies."@podman-desktop/tests-playwright" = $version' package.json > package.json_tmp && mv package.json_tmp package.json
           pnpm install --no-frozen-lockfile
 
-      - name: Run All E2E tests in Red Hat Account Extension in Development Mode
-        working-directory: ${{ env.REPOSITORY }}
-        if: ${{ env.MODE == 'development' }}
+      - name: Run All E2E tests in Red Hat Account Extension
+        working-directory: ${{ env.REPO }}
         env:
-          PODMAN_DESKTOP_ARGS: ${{ github.workspace }}/podman-desktop
-          DVLPR_USERNAME: ${{ secrets.DVLPR_USERNAME }}
-          DVLPR_PASSWORD: ${{ secrets.DVLPR_PASSWORD }}
-          AUTH_E2E_TESTS: true
-        run: |
-          export $(dbus-launch)
-          pnpm test:e2e
-
-      - name: Run All E2E tests in Red Hat Account Extension in Production mode
-        working-directory: ${{ env.REPOSITORY }}
-        if: ${{ env.MODE == 'production' }}
-        env:
-          PODMAN_DESKTOP_BINARY: ${{ env.PODMAN_DESKTOP_BINARY_PATH }}
+          ELECTRON_DISABLE_SANDBOX: '1'
+          DEBUGGING_PORT: 9222
+          PODMAN_DESKTOP_BINARY: ${{ github.workspace }}/podman-desktop-dir/podman-desktop
           DVLPR_USERNAME: ${{ secrets.DVLPR_USERNAME }}
           DVLPR_PASSWORD: ${{ secrets.DVLPR_PASSWORD }}
           AUTH_E2E_TESTS: true
