@@ -77,55 +77,57 @@ jobs:
         with: 
           path: podman-desktop-redhat-account-ext
 
-      # Checkout podman desktop
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: podman-desktop/podman-desktop
-          ref: main
-          path: podman-desktop
-
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         name: Install pnpm
         with:
           run_install: false
-          package_json_file: ./podman-desktop/package.json
-
+          package_json_file: ./podman-desktop-redhat-account-ext/package.json
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: 'podman-desktop-redhat-account-ext/.nvmrc'
       
-      - name: Update podman
-        run: |
-          echo "ubuntu version from kubic repository to install podman we need (v5)"
-          ubuntu_version='23.10'
-          echo "Add unstable kubic repo into list of available sources and get the repo key"
-          sudo sh -c "echo 'deb https://download.opensuse.org/repositories/devel:/kubic:/libcontainers:/unstable/xUbuntu_${ubuntu_version}/ /' > /etc/apt/sources.list.d/devel:kubic:libcontainers:unstable.list"
-          curl -L "https://download.opensuse.org/repositories/devel:/kubic:/libcontainers:/unstable/xUbuntu_${ubuntu_version}/Release.key" | sudo apt-key add -
-          echo "Updating database of packages..."
-          sudo apt-get update -qq
-          echo "install necessary dependencies for criu package which is not part of ${ubuntu_version}"
-          sudo apt-get install -qq libprotobuf32t64 python3-protobuf libnet1
-          echo "install criu manually from static location"
-          curl -sLO http://archive.ubuntu.com/ubuntu/pool/universe/c/criu/criu_3.16.1-2_amd64.deb && sudo dpkg -i criu_3.16.1-2_amd64.deb
-          echo "installing/update podman package..."
-          sudo apt-get -qq -y install podman || { echo "Start fallback steps for podman nightly installation from a static mirror" && \
-            sudo sh -c "echo 'deb http://ftp.lysator.liu.se/pub/opensuse/repositories/devel:/kubic:/libcontainers:/unstable/xUbuntu_${ubuntu_version}/ /' > /etc/apt/sources.list.d/devel:kubic:libcontainers:unstable.list" && \
-            curl -L "http://ftp.lysator.liu.se/pub/opensuse/repositories/devel:/kubic:/libcontainers:/unstable/xUbuntu_${ubuntu_version}/Release.key" | sudo apt-key add - && \
-            sudo apt-get update && \
-            sudo apt-get -y install podman; }
-          podman version
+      - name: Install Podman
+        uses: redhat-actions/podman-install@9dae63d3196a33b7e35516387f5adb6a409bdff3
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Revert unprivileged user namespace restrictions in Ubuntu 24.04
-        run: |
-          # allow unprivileged user namespace
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Prepare Linux E2E environment
+        uses: podman-desktop/e2e/.github/actions/pde2e-testenv-prepare@b88d2d400b93a6050b4bcd36426aa191168cc5aa
 
-      - name: Build Podman Desktop for E2E tests
-        working-directory: ./podman-desktop
+      - name: Resolve Podman Desktop prerelease
+        id: podman-desktop-version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          pnpm install --frozen-lockfile
-          pnpm test:e2e:build
+          tag=$(gh api repos/podman-desktop/prereleases/releases --jq '.[0].tag_name')
+          test -n "$tag" && test "$tag" != null
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Podman Desktop
+        id: podman-desktop-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: podman-desktop-dir
+          key: podman-desktop-${{ runner.os }}-${{ runner.arch }}-${{ steps.podman-desktop-version.outputs.tag }}
+
+      - name: Install Podman Desktop
+        if: steps.podman-desktop-cache.outputs.cache-hit != 'true'
+        id: podman-desktop-install
+        uses: podman-desktop/gh-extensions-actions/.github/actions/podman-desktop-install@e59cd52b942e8dfcc187293c5d8e9f3831c7ac0c # v0.11.0
+        with:
+          # Without a version, the action installs the latest prerelease bundle.
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check Podman Desktop binary
+        run: test -x "${{ github.workspace }}/podman-desktop-dir/podman-desktop"
+
+      - name: Save Podman Desktop
+        if: steps.podman-desktop-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: podman-desktop-dir
+          key: podman-desktop-${{ runner.os }}-${{ runner.arch }}-v${{ steps.podman-desktop-install.outputs.version }}
 
       - name: Ensure getting current HEAD version of the test framework
         working-directory: ./podman-desktop-redhat-account-ext
@@ -138,7 +140,7 @@ jobs:
       - name: Execute pnpm in SSO Extension
         working-directory: ./podman-desktop-redhat-account-ext
         run: pnpm install --no-frozen-lockfile
-      
+
       - name: Build SSO extension from container file
         working-directory: ./podman-desktop-redhat-account-ext
         run: |
@@ -152,8 +154,11 @@ jobs:
       - name: Run All E2E tests
         working-directory: ./podman-desktop-redhat-account-ext
         env:
-          PODMAN_DESKTOP_ARGS: ${{ github.workspace }}/podman-desktop
-        run: pnpm test:e2e
+          ELECTRON_DISABLE_SANDBOX: '1'
+          DEBUGGING_PORT: 9222
+          PODMAN_DESKTOP_BINARY: ${{ github.workspace }}/podman-desktop-dir/podman-desktop
+        run: |
+          pnpm test:e2e
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -161,102 +166,14 @@ jobs:
           name: e2e-tests
           path: ./**/tests/**/output/
 
+  # Keep the existing required check until branch protection is updated.
   e2e-tests-production:
     name: e2e tests production mode
     runs-on: ubuntu-24.04
-    needs: test
-    env:
-      SKIP_INSTALLATION: true
+    needs: e2e-tests
+    if: always()
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: 
-          path: podman-desktop-redhat-account-ext
-
-      # Checkout podman desktop
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: containers/podman-desktop
-          ref: main
-          path: podman-desktop
-
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        name: Install pnpm
-        with:
-          run_install: false
-          package_json_file: ./podman-desktop/package.json
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: 'podman-desktop-redhat-account-ext/.nvmrc'
-      
-      - name: Update podman
-        run: |
-          echo "ubuntu version from kubic repository to install podman we need (v5)"
-          ubuntu_version='23.10'
-          echo "Add unstable kubic repo into list of available sources and get the repo key"
-          sudo sh -c "echo 'deb https://download.opensuse.org/repositories/devel:/kubic:/libcontainers:/unstable/xUbuntu_${ubuntu_version}/ /' > /etc/apt/sources.list.d/devel:kubic:libcontainers:unstable.list"
-          curl -L "https://download.opensuse.org/repositories/devel:/kubic:/libcontainers:/unstable/xUbuntu_${ubuntu_version}/Release.key" | sudo apt-key add -
-          echo "Updating database of packages..."
-          sudo apt-get update -qq
-          echo "install necessary dependencies for criu package which is not part of ${ubuntu_version}"
-          sudo apt-get install -qq libprotobuf32t64 python3-protobuf libnet1
-          echo "install criu manually from static location"
-          curl -sLO http://archive.ubuntu.com/ubuntu/pool/universe/c/criu/criu_3.16.1-2_amd64.deb && sudo dpkg -i criu_3.16.1-2_amd64.deb
-          echo "installing/update podman package..."
-          sudo apt-get -qq -y install podman || { echo "Start fallback steps for podman nightly installation from a static mirror" && \
-            sudo sh -c "echo 'deb http://ftp.lysator.liu.se/pub/opensuse/repositories/devel:/kubic:/libcontainers:/unstable/xUbuntu_${ubuntu_version}/ /' > /etc/apt/sources.list.d/devel:kubic:libcontainers:unstable.list" && \
-            curl -L "http://ftp.lysator.liu.se/pub/opensuse/repositories/devel:/kubic:/libcontainers:/unstable/xUbuntu_${ubuntu_version}/Release.key" | sudo apt-key add - && \
-            sudo apt-get update && \
-            sudo apt-get -y install podman; }
-          podman version
-
-      - name: Revert unprivileged user namespace restrictions in Ubuntu 24.04
-        run: |
-          # allow unprivileged user namespace
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-
-      - name: Build Podman Desktop for E2E tests locally in production mode
-        working-directory: ./podman-desktop
+      - name: Confirm E2E tests passed
         env:
-          ELECTRON_ENABLE_INSPECT: true
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm compile:current --linux dir
-          path=$(realpath ./dist/linux-unpacked/podman-desktop)
-          echo "Podman Desktop built binary: $path"
-          echo "PODMAN_DESKTOP_BINARY_PATH=$path" >> $GITHUB_ENV
-
-      - name: Ensure getting current HEAD version of the test framework
-        working-directory: ./podman-desktop-redhat-account-ext
-        run: |
-          # workaround for https://github.com/containers/podman-desktop-extension-bootc/issues/712
-          version=$(npm view @podman-desktop/tests-playwright@next version)
-          echo "Version of @podman-desktop/tests-playwright to be used: $version"
-          jq --arg version "$version" '.devDependencies."@podman-desktop/tests-playwright" = $version' package.json > package.json_tmp && mv package.json_tmp package.json
-
-      - name: Execute pnpm in SSO Extension
-        working-directory: ./podman-desktop-redhat-account-ext
-        run: pnpm install --no-frozen-lockfile
-
-      - name: Build SSO extension from container file
-        working-directory: ./podman-desktop-redhat-account-ext
-        run: |
-          pnpm build
-          podman build -t local_sso_image ./ -f ./build/Containerfile
-          CONTAINER_ID=$(podman create localhost/local_sso_image --entrypoint "")
-          podman export $CONTAINER_ID > /tmp/local_sso_image.tar
-          mkdir -p tests/output/sso-tests-pd/plugins
-          tar -xf /tmp/local_sso_image.tar -C tests/output/sso-tests-pd/plugins/
-          
-      - name: Run All E2E tests
-        working-directory: ./podman-desktop-redhat-account-ext
-        env:
-          PODMAN_DESKTOP_BINARY: ${{ env.PODMAN_DESKTOP_BINARY_PATH }}
-        run: |
-          pnpm test:e2e
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: e2e-tests-production
-          path: ./**/tests/**/output/
+          E2E_RESULT: ${{ needs.e2e-tests.result }}
+        run: test "$E2E_RESULT" = success
