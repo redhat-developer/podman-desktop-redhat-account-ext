@@ -29,7 +29,7 @@ Once signed in, you can now see that you are logged into the Red Hat Container R
 
 ## Usage on Linux
 
-The extension requires a running Podman machine which grants the root privileges required to run subscription-manager.  In order to create a Podman machine you may run `podman machine init` in your terminal; Podman Desktop and the extension will then be able to use that Podman machine.
+The extension requires a running Podman machine which grants the root privileges required to run subscription-manager.  In order to create and start a Podman machine you may run `podman machine init --now` in your terminal; Podman Desktop and the extension will then be able to use that Podman machine.
 
 From a technical perspective, the extension is not required when running on Linux.  You can run `podman login registry.redhat.io` and `subscription-manager register` with the credentials of your Red Hat account.  `subscription-manager` is available on Fedora, CentOS, and Red Hat Enterprise Linux.
 
